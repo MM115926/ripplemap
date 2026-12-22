@@ -1,6 +1,7 @@
 //! The drawing as an egui widget. It looks at the disk on its own thread and moves with what changes,
 //! so any egui program can show a live map: make a `Panel` and call `ui`.
 
+use std::collections::HashMap;
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
@@ -60,6 +61,9 @@ pub struct Panel {
     /// The drawing of the whole project, to come back to it as it was
     whole: Option<View>,
     camera: Option<(f32, Vec2)>,
+    /// Where the user has dragged each file, in the drawing of the whole project or around one
+    placed: HashMap<(Option<String>, String), Pos2>,
+    held: Option<String>,
     search: String,
     details: String,
 }
@@ -68,7 +72,7 @@ impl Panel {
     pub fn new(roots: Vec<PathBuf>, notes: Notes) -> Panel {
         Panel { colors: Colors::default(), roots, notes, found: Arc::default(), alive: Arc::new(AtomicBool::new(true)),
                 seen: Arc::new(Mutex::new(Instant::now())), started: false, map: None, version: 0, focus: None, view: None,
-                whole: None, camera: None, search: String::new(), details: String::new() }
+                whole: None, camera: None, placed: HashMap::new(), held: None, search: String::new(), details: String::new() }
     }
 
     pub fn roots(&self) -> &[PathBuf] {
@@ -126,6 +130,18 @@ impl Panel {
         });
     }
 
+    /// Leaves each file where the user dragged it.
+    fn keep(&self, mut view: View) -> View {
+        if !self.placed.is_empty() {
+            for node in &mut view.nodes {
+                if let Some(at) = self.placed.get(&(self.focus.clone(), node.path.clone())) {
+                    (node.x, node.y) = (at.x, at.y);
+                }
+            }
+        }
+        view
+    }
+
     fn make(&mut self) {
         let Some(map) = self.map.clone() else { return };
         let file = self.focus.as_deref().and_then(|f| map.find(f).ok());
@@ -135,12 +151,12 @@ impl Panel {
         match file {
             Some(file) => {
                 self.details = map.card(file);
-                self.view = Some(map.around(file));
+                self.view = Some(self.keep(map.around(file)));
             }
             None => {
                 self.details = map.summary("");
-                self.view = Some(map.whole(self.whole.as_ref()));
-                self.whole = Some(map.whole(self.view.as_ref()));
+                self.view = Some(self.keep(map.whole(self.whole.as_ref())));
+                self.whole = Some(self.keep(map.whole(self.view.as_ref())));
             }
         }
     }
@@ -285,10 +301,27 @@ impl Panel {
             let zoom = (area.width() / all.width()).min(area.height() / all.height()).min(1.3);
             (zoom, area.size() / 2.0 - all.center().to_vec2() * zoom)
         });
+        if response.drag_started() {
+            let start = ui.input(|i| i.pointer.press_origin()).map(|p| Pos2::ZERO + (p - area.min - offset) / zoom);
+            self.held = start.and_then(|p| view.nodes.iter().find(|n| boxed(n, focused).expand(3.0 / zoom).contains(p))).map(|n| n.path.clone());
+        }
         if response.dragged() {
-            offset += response.drag_delta();
+            if self.held.is_none() {
+                offset += response.drag_delta();
+            }
             self.camera = Some((zoom, offset));
         }
+        if let (Some(path), true) = (&self.held, response.dragged()) {
+            if let Some(node) = self.view.as_mut().and_then(|v| v.nodes.iter_mut().find(|n| n.path == *path)) {
+                node.x += response.drag_delta().x / zoom;
+                node.y += response.drag_delta().y / zoom;
+                self.placed.insert((self.focus.clone(), path.clone()), Pos2::new(node.x, node.y));
+            }
+        }
+        if response.drag_stopped() {
+            self.held = None;
+        }
+        let Some(view) = &self.view else { return };
         if let Some(pointer) = response.hover_pos() {
             let (scroll, pinch) = ui.input(|i| (i.smooth_scroll_delta.y, i.zoom_delta()));
             let wanted = (zoom * pinch * (scroll / 400.0).exp()).clamp(0.05, 4.0);
@@ -399,7 +432,9 @@ impl Panel {
                 self.make();
             }
         }
-        if let Some(about) = about {
+        if self.held.is_some() {
+            ui.ctx().set_cursor_icon(egui::CursorIcon::Grabbing);
+        } else if let Some(about) = about {
             response.on_hover_cursor(egui::CursorIcon::PointingHand).on_hover_text_at_pointer(about);
         }
     }
@@ -428,4 +463,55 @@ fn blend(a: Color32, b: Color32, t: f32) -> Color32 {
 
 fn cut(text: &str, limit: usize) -> String {
     if text.chars().count() <= limit { text.to_owned() } else { text.chars().take(limit - 1).chain(['…']).collect() }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// A mouse of its own: presses at the first place, goes through the rest and lets go.
+    fn drag(ctx: &egui::Context, path: &[Pos2], mut draw: impl FnMut(&mut egui::Ui)) {
+        let button = |pos, pressed| egui::Event::PointerButton { pos, button: egui::PointerButton::Primary, pressed, modifiers: Default::default() };
+        let (first, last) = (path[0], *path.last().unwrap());
+        let mut frames = vec![vec![], vec![egui::Event::PointerMoved(first)], vec![button(first, true)]];
+        frames.extend(path[1..].iter().map(|p| vec![egui::Event::PointerMoved(*p)]));
+        frames.extend([vec![button(last, false)], vec![]]);
+        for events in frames {
+            let input = egui::RawInput { screen_rect: Some(Rect::from_min_size(Pos2::ZERO, Vec2::new(1200.0, 900.0))), events, ..Default::default() };
+            let _ = ctx.run(input, |ctx| {
+                egui::CentralPanel::default().frame(egui::Frame::NONE).show(ctx, |ui| draw(ui));
+            });
+        }
+    }
+
+    #[test]
+    fn a_dragged_file_stays_where_it_is_left_and_the_background_moves_the_drawing() {
+        let folder = std::env::temp_dir().join(format!("ripplemap-drag-{}", std::process::id()));
+        std::fs::create_dir_all(&folder).unwrap();
+        std::fs::write(folder.join("a.py"), "import b\n").unwrap();
+        std::fs::write(folder.join("b.py"), "x = 1\n").unwrap();
+        let mut live = Live::new(&folder, Vec::new(), false);
+        live.refresh().unwrap();
+        let mut panel = Panel::new(vec![folder.clone()], Vec::new());
+        panel.map = Some(live.map());
+        std::fs::remove_dir_all(&folder).unwrap();
+        for focus in [None, Some("a.py")] {
+            panel.show(focus);
+            panel.make();
+            let start = Vec2::new(600.0, 450.0);
+            panel.camera = Some((2.0, start));
+            let spot = |panel: &Panel, name: &str| panel.view.as_ref().unwrap().nodes.iter().find(|n| n.path == name).map(|n| Pos2::new(n.x, n.y)).unwrap();
+            let (a, b) = (spot(&panel, "a.py"), spot(&panel, "b.py"));
+            let from = Pos2::ZERO + start + b.to_vec2() * 2.0;
+            let ctx = egui::Context::default();
+            drag(&ctx, &[from, from + Vec2::new(20.0, 10.0), from + Vec2::new(100.0, 60.0)], |ui| panel.canvas(ui, &[]));
+            assert!((spot(&panel, "b.py") - b - Vec2::new(50.0, 30.0)).length() < 0.1, "{focus:?} {:?}", spot(&panel, "b.py") - b);
+            assert_eq!((spot(&panel, "a.py"), panel.camera, panel.focus()), (a, Some((2.0, start)), focus));
+            panel.make(); // the project has changed: it is drawn again
+            assert!((spot(&panel, "b.py") - b - Vec2::new(50.0, 30.0)).length() < 0.1);
+            let empty = Pos2::new(5.0, 5.0);
+            drag(&ctx, &[empty, empty + Vec2::new(30.0, 0.0), empty + Vec2::new(40.0, 0.0)], |ui| panel.canvas(ui, &[]));
+            assert_eq!(panel.camera, Some((2.0, start + Vec2::new(40.0, 0.0))));
+        }
+    }
 }

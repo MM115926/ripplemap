@@ -1,6 +1,6 @@
 [package]
 name = "ripplemap"
-version = "0.2.0"
+version = "0.3.0"
 edition = "2021"
 description = "See what a change reaches: a fast, live map of which files of a project use which"
 license = "MIT"

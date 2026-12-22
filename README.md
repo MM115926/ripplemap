@@ -11,7 +11,7 @@ Pick a file and you get what it uses on the left, and who depends on it on the r
 ## Features
 
 - **Nothing to set up.** One program, no index to build, no files added to your project. Point it at a folder.
-- **Always current.** Every answer looks at the disk first, and only what changed is read again. The window redraws itself and lights up the files that just changed.
+- **Always current.** Every answer looks at the disk first, and only what changed is read again. The window redraws itself and lights up the files that just changed; drag a file to put it where you want.
 - **Proved, if you want.** It can also ask the C#, TypeScript, Rust or Python tools of your PC what each name really refers to, beside the map and only when the code changes. See [Compiler check](#compiler-check).
 - **Fast.** On a 24-thread PC with the files already in the disk cache: 430 files in 21 ms, 9,153 files in a quarter of a second, and 4 to 36 ms to notice that nothing changed.
 - **Ask for as much as you need**: what the project is about, one folder, one file, one function, or several folders joined in one map.
