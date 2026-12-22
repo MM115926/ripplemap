@@ -147,6 +147,7 @@ impl Map {
             "focus": view.focus.map(|f| self.files[f].path.clone()),
             "about": view.focus.map(|f| self.files[f].about.clone()),
             "text": view.focus.and_then(|f| self.impact(f, None).ok()),
+            "compiler": {"on": self.compiler.on, "running": self.compiler.running, "offer": self.compiler.offer, "note": self.compiler.note},
             "files": self.files.len(), "hidden": view.hidden, "groups": view.groups,
             "nodes": view.nodes.iter().map(|n| json!({"path": n.path, "label": n.label, "detail": n.detail, "x": n.x.round(),
                 "y": n.y.round(), "size": n.size, "group": n.group, "side": n.side})).collect::<Vec<_>>(),

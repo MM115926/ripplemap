@@ -255,6 +255,26 @@ fn an_agent_can_ask_over_mcp() {
 }
 
 #[test]
+fn no_file_is_too_big_nor_any_line_too_long() {
+    let rows = "0.5, 1.25, 3e.8, \"x\"\n".repeat(200_000);
+    let project = Project::new(&[
+        ("data.json", &format!("{rows}\"src/tool.py\"\n{rows}")),
+        ("page.html", &format!("<!--{}--><script src=\"one.js\"></script>", "x ".repeat(4000))),
+        ("one.js", ""),
+        ("src/tool.py", "def go():\n    pass\n"),
+        ("src/huge.py", &format!("import tool\nVALUES = [\n{}]\ntool.go()\n", "    12345678,\n".repeat(200_000))),
+        (".github/workflows/test.yml", "run: python src/tool.py\n"),
+        (".cache/other.py", "import tool\n"),
+    ]);
+    let map = project.map();
+    assert_eq!(links(&map), [".github/workflows/test.yml > src/tool.py", "data.json > src/tool.py", "page.html > one.js",
+                             "src/huge.py > src/tool.py: go"]);
+    let data = map.edges.iter().find(|e| map.files[e.from].path == "data.json").unwrap();
+    assert_eq!((data.names[0].1, map.files[data.from].lines), (200_001, 400_001), "the line is the one of the whole file");
+    assert_eq!(map.files.len(), 6);
+}
+
+#[test]
 fn half_written_files_do_not_stop_it() {
     for (path, text) in [("a.py", "def f(:\n  \"\"\"never closed"), ("b.js", "`${ {a:1} }${`"), ("c.rs", "r##\"x"), ("d.cs", "@\"x\"\""),
                          ("e.ts", "/* open"), ("f.lua", "--[[ open"), ("g.rs", "'\\"), ("h.py", "from . import (a,\n"), ("i.hs", "'\\"),

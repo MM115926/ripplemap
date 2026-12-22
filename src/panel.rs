@@ -40,6 +40,8 @@ struct Found {
     version: u64,
     error: String,
     changed: Vec<(String, Instant)>,
+    /// What the user answered about the compiler, for the thread to write down
+    choice: Option<bool>,
 }
 
 pub struct Panel {
@@ -98,6 +100,10 @@ impl Panel {
             let mut live = Live::of(&roots, notes, true);
             while alive.load(Ordering::Relaxed) {
                 if seen.lock().unwrap().elapsed() < LOOK * 4 {
+                    let choice = found.lock().unwrap().choice.take();
+                    if let Some(Err(error)) = choice.map(|on| live.check(on)) {
+                        found.lock().unwrap().error = error;
+                    }
                     match live.refresh() {
                         Ok(true) => {
                             live.changed.retain(|_, at| at.elapsed() < GLOW);
@@ -163,6 +169,7 @@ impl Panel {
         if !error.is_empty() {
             ui.colored_label(colors.accent, error);
         }
+        self.compiler(ui);
         let height = (ui.available_height() * 0.3).clamp(90.0, 260.0);
         egui::TopBottomPanel::bottom(ui.id().with("details")).resizable(true).default_height(height).height_range(60.0..=600.0)
             .frame(egui::Frame::new().inner_margin(egui::Margin { left: 2, right: 2, top: 10, bottom: 2 }))
@@ -172,6 +179,46 @@ impl Panel {
                 });
             });
         egui::CentralPanel::default().frame(egui::Frame::NONE).show_inside(ui, |ui| self.canvas(ui, &changed));
+    }
+
+    /// Asks once per project whether its compiler checks the links, and says how that goes.
+    fn compiler(&mut self, ui: &mut egui::Ui) {
+        let Some(state) = self.map.as_ref().map(|m| m.compiler.clone()) else { return };
+        let colors = self.colors;
+        let small = |text: &str| egui::RichText::new(text).size(11.5).color(colors.dim);
+        let mut choice = None;
+        if !state.offer.is_empty() {
+            egui::Frame::new().fill(colors.card).stroke(Stroke::new(1.0, colors.line)).corner_radius(10.0).inner_margin(10.0).show(ui, |ui| {
+                ui.set_width(ui.available_width());
+                ui.label(egui::RichText::new(format!("Check the links with a compiler too ({})?", state.offer.join(", "))).color(colors.text));
+                ui.add(egui::Label::new(small("It proves them, and runs again by itself only when the code changes. It runs this project's build \
+                    files, so turn it on only if you trust the project.")).wrap());
+                ui.horizontal(|ui| {
+                    if ui.button("Turn on").clicked() {
+                        choice = Some(true);
+                    }
+                    if ui.button("No").clicked() {
+                        choice = Some(false);
+                    }
+                });
+            });
+            ui.add_space(6.0);
+        } else if state.on || self.map.as_ref().is_some_and(|m| m.files.iter().any(|f| f.code)) {
+            ui.horizontal(|ui| {
+                let mut on = state.on;
+                if ui.checkbox(&mut on, small("Compiler check")).on_hover_text("Runs this project's build files when its code changes").changed() {
+                    choice = Some(on);
+                }
+                if state.running {
+                    ui.add(egui::Spinner::new().size(11.0));
+                }
+                ui.add(egui::Label::new(small(&state.note)).truncate()).on_hover_text(&state.note);
+            });
+            ui.add_space(6.0);
+        }
+        if choice.is_some() {
+            self.found.lock().unwrap().choice = choice;
+        }
     }
 
     fn bar(&mut self, ui: &mut egui::Ui) {

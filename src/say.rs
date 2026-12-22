@@ -102,6 +102,15 @@ impl Map {
         if direct.len() > 40 {
             let _ = writeln!(text, "  and {} more", direct.len() - 40);
         }
+        if self.compiler.on && own.code {
+            let read: Vec<String> = direct.iter().chain(&tests).map(|&e| &self.edges[e]).filter(|e| e.join == Join::Code)
+                .map(|e| &self.files[e.from]).filter(|f| !f.proved).map(|f| f.path.clone()).collect();
+            if read.is_empty() && own.proved {
+                text += "Checked by the compiler.\n";
+            } else {
+                self.row(&mut text, "Read, not proved by the compiler", &read, 6);
+            }
+        }
         let far: Vec<_> = self.reached(file).into_iter().filter(|r| r.1 > 1).collect();
         let through: Vec<String> = far.iter().filter(|r| !self.files[r.0].test)
             .map(|r| format!("{} (via {})", self.files[r.0].path, self.files[r.2].path.rsplit('/').next().unwrap_or(""))).collect();
@@ -303,6 +312,12 @@ impl Map {
             let _ = writeln!(text, "Test files: {tests}");
         }
         let recent: Vec<String> = self.recent.iter().map(|(day, title)| format!("\n  {day} {title}")).collect();
+        if whole && !self.compiler.note.is_empty() {
+            let _ = writeln!(text, "Compiler: {}", self.compiler.note);
+        } else if whole && !self.compiler.offer.is_empty() {
+            let _ = writeln!(text, "The links are read, not compiled. The user can turn on the compiler check ({}), in the map's window or with: ripplemap check on",
+                             self.compiler.offer.join(", "));
+        }
         if whole && !recent.is_empty() {
             let _ = writeln!(text, "Last changes:{}", recent.concat());
         }

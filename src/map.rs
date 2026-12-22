@@ -1,18 +1,20 @@
 //! The whole project: its files and what joins them.
 
 use std::collections::{BTreeMap, HashMap, HashSet};
+use std::io::Read;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
 use std::sync::Arc;
 
 use rayon::prelude::*;
 
+use crate::check::{hash, Proof};
 use crate::lex::Family;
-use crate::live::Stamp;
+use crate::live::{Source, Stamp};
 use crate::read::{is_note, is_test, read, Facts, Import, Side};
 
-const MAX_BYTES: u64 = 2_000_000;
-const MAX_FILES: usize = 50_000;
+/// From here on, a text that is not code is read by pieces and only the files it names are kept.
+const BIG: u64 = 2_000_000;
 
 #[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, Debug)]
 pub enum Join {
@@ -46,6 +48,18 @@ pub struct File {
     pub code: bool,
     pub language: &'static str,
     pub defs: Vec<(String, u32)>,
+    /// What it uses comes from the compiler, and it had no errors
+    pub proved: bool,
+}
+
+/// How the compiler's check of a map is going.
+#[derive(Default, Clone)]
+pub struct Compiler {
+    pub on: bool,
+    pub running: bool,
+    /// The languages it could check, while the user has not said yes or no
+    pub offer: Vec<String>,
+    pub note: String,
 }
 
 /// `from` needs `to`: a change in `to` can reach `from`.
@@ -73,6 +87,7 @@ pub struct Map {
     /// What the project says of itself, and the packages it asks for
     pub intro: String,
     pub packages: Vec<String>,
+    pub compiler: Compiler,
 }
 
 /// Markdown kept outside the project that also belongs in the map: (name shown, file).
@@ -82,8 +97,8 @@ pub type Notes = Vec<(String, PathBuf)>;
 pub type Roots = Vec<(String, PathBuf)>;
 
 impl Map {
-    /// Reads and joins files already in memory.
-    pub fn build(roots: &Roots, sources: &[(String, Stamp, Arc<str>)], commits: &[String]) -> Map {
+    /// Reads and joins files already in memory. `proofs`: what the compilers said, with where their files are in the map.
+    pub fn build(roots: &Roots, sources: &[Source], commits: &[String], proofs: &[(String, Arc<Proof>)]) -> Map {
         let facts: Vec<Facts> = sources.par_iter().map(|(path, _, source)| read(path, source)).collect();
         let paths: Vec<&str> = sources.iter().map(|s| s.0.as_str()).collect();
         let edges = Resolver::new(&paths, &facts, roots.first().filter(|_| roots.len() == 1).and_then(|r| package(&r.1))).edges();
@@ -93,9 +108,10 @@ impl Map {
             map.files.push(File {
                 path: path.to_string(), lines: fact.lines, about: fact.about.clone(), test: is_test(path), note: is_note(path),
                 code: fact.family.is_some(), language: fact.family.map_or("", Family::name),
-                defs: fact.defs.iter().filter(|d| seen.insert(d.0)).map(|(n, l)| (n.to_string(), *l)).collect(),
+                defs: fact.defs.iter().filter(|d| seen.insert(d.0)).map(|(n, l)| (n.to_string(), *l)).collect(), proved: false,
             });
         }
+        let edges = map.prove(edges, sources, proofs);
         map.uses = vec![Vec::new(); map.files.len()];
         map.used = vec![Vec::new(); map.files.len()];
         for (n, edge) in edges.iter().enumerate() {
@@ -110,6 +126,65 @@ impl Map {
         map.packages.sort();
         map.packages.dedup();
         map
+    }
+
+    /// Puts what the compilers know in the place of what was read, in the files that are still the same.
+    fn prove(&mut self, mut edges: Vec<Edge>, sources: &[Source], proofs: &[(String, Arc<Proof>)]) -> Vec<Edge> {
+        if proofs.is_empty() {
+            return edges;
+        }
+        let at: HashMap<&str, usize> = sources.iter().enumerate().map(|(i, s)| (s.0.as_str(), i)).collect();
+        let mut same = HashSet::new();
+        let mut known = HashSet::new();
+        let mut used: BTreeMap<(usize, usize), BTreeMap<String, u32>> = BTreeMap::new();
+        for (prefix, proof) in proofs {
+            let find = |path: &str| at.get(format!("{prefix}{path}").as_str()).copied();
+            for (path, &(text, clean)) in &proof.files {
+                let Some(i) = find(path) else { continue };
+                known.insert(i);
+                if hash(&sources[i].2) == text {
+                    same.insert(i);
+                    self.files[i].proved = clean;
+                }
+            }
+            for (from, line, name, to) in &proof.uses {
+                if let (Some(from), Some(to)) = (find(from).filter(|f| same.contains(f)), find(to)) {
+                    let first = used.entry((from, to)).or_default().entry(name.clone()).or_insert(*line);
+                    *first = (*first).min(*line);
+                }
+            }
+        }
+        edges.retain_mut(|edge| {
+            let pair = (edge.from, edge.to);
+            if edge.join == Join::File {
+                return !used.contains_key(&pair);
+            }
+            if edge.join != Join::Code {
+                return true;
+            }
+            if self.files[edge.from].proved {
+                // A file that nobody has checked is still what was read
+                return !known.contains(&edge.to);
+            }
+            // The compiler did not see all of it: what was read stays, and it adds the rest
+            if let Some(names) = used.get_mut(&pair) {
+                for (name, line) in edge.names.drain(..) {
+                    names.entry(name).or_insert(line);
+                }
+                return false;
+            }
+            true
+        });
+        edges.extend(used.into_iter().map(|((from, to), mut names)| {
+            if names.len() > 1 {
+                names.remove("");
+            }
+            let mut names: Vec<(String, u32)> = names.into_iter().collect();
+            names.sort_by_key(|n| n.1);
+            Edge { from, to, join: Join::Code, names }
+        }));
+        edges.sort_by_key(|e| (e.from, e.to, e.join));
+        edges
     }
 
     fn count(&mut self, commits: &[String]) {
@@ -244,10 +319,12 @@ impl Map {
     }
 }
 
-pub(crate) fn load(path: &Path) -> String {
+pub(crate) fn load(path: &Path, code: bool) -> String {
     match std::fs::metadata(path) {
-        Ok(data) if data.is_file() && data.len() <= MAX_BYTES => {}
-        _ => return String::new(),
+        Ok(data) if !data.is_file() => return String::new(),
+        Ok(data) if data.len() > BIG && !code => return sift(path).unwrap_or_default(),
+        Ok(_) => {}
+        Err(_) => return String::new(),
     }
     let bytes = std::fs::read(path).unwrap_or_default();
     if bytes[..bytes.len().min(1024)].contains(&0) {
@@ -259,12 +336,55 @@ pub(crate) fn load(path: &Path) -> String {
     }
 }
 
+/// A big text with only the words that can be files, each one where it first appears, and its lines.
+fn sift(path: &Path) -> std::io::Result<String> {
+    let mut file = std::fs::File::open(path)?;
+    let mut piece = vec![0; 1 << 20];
+    let mut seen: HashSet<Vec<u8>> = HashSet::new();
+    let (mut kept, mut word, mut first) = (Vec::new(), Vec::new(), true);
+    let mut end = |word: &mut Vec<u8>, kept: &mut Vec<u8>| {
+        let dot = word.iter().rposition(|&b| b == b'.').filter(|&d| d > 0 && word.get(d + 1).is_some_and(u8::is_ascii_alphabetic));
+        // Longer than any path: data written as text
+        if dot.is_some() && word.len() <= 300 && !seen.contains(word) {
+            seen.insert(word.clone());
+            kept.extend_from_slice(word);
+            kept.push(b' ');
+        }
+        word.clear();
+    };
+    loop {
+        let size = file.read(&mut piece)?;
+        if size == 0 || (first && piece[..size.min(1024)].contains(&0)) {
+            break;
+        }
+        first = false;
+        for &byte in &piece[..size] {
+            if byte.is_ascii_alphanumeric() || byte >= 128 || b"_-./\\@".contains(&byte) {
+                if word.len() <= 300 {
+                    word.push(byte);
+                }
+            } else if !word.is_empty() {
+                end(&mut word, &mut kept);
+            }
+            if byte == b'\n' {
+                kept.push(byte);
+            }
+        }
+    }
+    end(&mut word, &mut kept);
+    Ok(String::from_utf8_lossy(&kept).into_owned())
+}
+
 /// Every file git would keep, with / between folders.
 pub(crate) fn list(root: &Path) -> Vec<(String, Stamp)> {
     let found = std::sync::Mutex::new(Vec::new());
     let mut walk = ignore::WalkBuilder::new(root);
-    walk.hidden(true).require_git(false).filter_entry(|entry| {
+    walk.hidden(false).require_git(false).filter_entry(|entry| {
         let name = entry.file_name().to_string_lossy();
+        // Hidden ones are the business of other programs, except those that run the project's own files
+        if entry.depth() > 0 && name.starts_with('.') && !matches!(name.as_ref(), ".github" | ".gitlab-ci.yml" | ".circleci" | ".husky" | ".vscode") {
+            return false;
+        }
         !(entry.file_type().is_some_and(|t| t.is_dir())
             && matches!(name.as_ref(), "node_modules" | "target" | "__pycache__" | "venv" | "bin" | "obj" | "dist" | "build")
             && entry.depth() > 0 && generated(entry.path(), &name))
@@ -282,7 +402,6 @@ pub(crate) fn list(root: &Path) -> Vec<(String, Stamp)> {
     }));
     let mut found = found.into_inner().unwrap();
     found.sort();
-    found.truncate(MAX_FILES);
     found
 }
 

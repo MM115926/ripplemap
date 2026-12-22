@@ -141,7 +141,7 @@ fn code<'a>(source: &'a str, path: &str, family: Family, facts: &mut Facts<'a>) 
                 let side = if compared || matched || keyed || called || case || decorated { Side::Answers }
                            else if before(1).is_some_and(|p| p.sign(b'+')) { Side::Appended } else { Side::Asks };
                 written(token.text, token.line, side, facts);
-                if matches!(family, Family::Python | Family::Rust | Family::CSharp) && token.text.len() < 4000 {
+                if matches!(family, Family::Python | Family::Rust | Family::CSharp) {
                     embedded(token.text, token.line, facts);
                 }
             }
@@ -150,7 +150,7 @@ fn code<'a>(source: &'a str, path: &str, family: Family, facts: &mut Facts<'a>) 
     }
     // Here files are named without quotes
     if matches!(family, Family::Shell | Family::PowerShell) {
-        for (n, row) in source.lines().enumerate().filter(|r| !r.1.trim_start().starts_with('#') && r.1.len() < 5000) {
+        for (n, row) in source.lines().enumerate().filter(|r| !r.1.trim_start().starts_with('#')) {
             paths(row, n as u32 + 1, facts);
         }
     }
@@ -539,15 +539,9 @@ fn paths<'a>(text: &'a str, line: u32, facts: &mut Facts<'a>) {
 }
 
 fn plain<'a>(source: &'a str, path: &str, facts: &mut Facts<'a>) {
-    if source.len() > 600_000 {
-        return;
-    }
     let note = is_note(path);
     for (n, row) in source.lines().enumerate() {
         let line = n as u32 + 1;
-        if row.len() > 5000 {
-            continue;
-        }
         if note && facts.about.is_empty() {
             if let Some(title) = row.strip_prefix("# ") {
                 facts.about = title.trim().chars().take(160).collect();

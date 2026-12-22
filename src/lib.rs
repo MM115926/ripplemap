@@ -1,5 +1,6 @@
 //! See what a change reaches: which files of a project use which, read straight from the code.
 
+pub mod check;
 pub mod data;
 pub mod lex;
 pub mod live;
@@ -29,6 +30,8 @@ ripplemap: which files of a project use which, and what a change reaches
   ripplemap links [FILE|FOLDER]   the links themselves
   ripplemap brief FILE            who uses it, in one line
   ripplemap open [FILE]           the drawing, in a window that follows the changes
+  ripplemap check [on|off|now]    also ask the language's own compiler, each time the code changes. It runs the
+                                  project's build files: turn it on only for projects you trust
   ripplemap mcp                   an MCP server, for coding agents
 
 Options:
@@ -81,6 +84,9 @@ pub fn run(args: &[String]) -> Result<String, String> {
     }
     let start = std::time::Instant::now();
     let mut live = Live::of(&asked.roots, asked.notes, matches!(words.first(), None | Some(&"impact" | &"mcp" | &"summary")));
+    if words.first() == Some(&"check") {
+        return check(&asked.roots, live, &words[1..]);
+    }
     if words == ["mcp"] {
         mcp::serve(live);
         return Ok(String::new());
@@ -101,6 +107,39 @@ pub fn run(args: &[String]) -> Result<String, String> {
     live.refresh()?;
     Ok(format!("{text}\n\nRead {} files in {scanned:.1?}, answered in {answered:.1?}, looked for changes in {:.1?}",
                map.files.len(), start.elapsed() - answered))
+}
+
+fn check(roots: &[PathBuf], mut live: Live, words: &[&str]) -> Result<String, String> {
+    match words {
+        [] => {}
+        ["on" | "off"] => live.check(words == ["on"])?,
+        // The check itself, started by another ripplemap
+        ["quietly"] => return roots.iter().try_for_each(|r| check::run(r)).map(|_| String::new()),
+        ["now"] => {
+            live.check(true)?;
+            roots.iter().try_for_each(|r| check::run(r))?;
+        }
+        _ => return Err("check on, check off or check now".into()),
+    }
+    live.refresh()?;
+    let map = live.map();
+    Ok(match (&map.compiler.note, map.compiler.offer.as_slice()) {
+        (note, _) if !note.is_empty() => note.clone(),
+        (_, []) => if words == ["on"] { "There is nothing here that can be checked".into() } else { "Off".into() },
+        (_, offer) => format!("Off. {} can be checked: ripplemap check on", offer.join(" and ")),
+    })
+}
+
+/// The languages this project's compilers could check, if nobody has said yes or no yet. For a program to ask its user.
+pub fn offer(args: &[String]) -> Option<(Vec<PathBuf>, String)> {
+    let asked = asked(args).ok()?;
+    if matches!(asked.words.first().map(String::as_str), Some("check" | "mcp" | "help" | "view")) || !asked.format.is_empty() {
+        return None;
+    }
+    let mut live = Live::of(&asked.roots, Vec::new(), false);
+    live.refresh().ok()?;
+    let names = live.map().compiler.offer.join(", ");
+    Some((asked.roots, names)).filter(|o| !o.1.is_empty())
 }
 
 fn question(words: &[&str]) -> Result<Ask, String> {

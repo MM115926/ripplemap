@@ -94,6 +94,7 @@ impl Map {
                 "most_used": self.most_used(part, 10).into_iter().map(|f| json!({"file": path(f), "used_by": self.using(f),
                     "about": self.files[f].about})).collect::<Vec<_>>(),
                 "packages": if whole { self.packages.as_slice() } else { &[] }, "tests": inside().filter(|f| f.test && f.code).count(),
+                "compiler": if whole { &self.compiler.note } else { "" },
                 "recent": self.recent.iter().map(|(day, title)| json!({"day": day, "change": title})).collect::<Vec<_>>(),
                 })
             }
@@ -149,7 +150,7 @@ impl Map {
             .map(|e| json!({"file": self.files[if incoming { e.from } else { e.to }].path, "how": e.join.name(), "names": names(e)}))
             .collect::<Vec<_>>();
         json!({
-            "file": own.path, "language": own.language, "lines": own.lines, "about": own.about, "test": own.test,
+            "file": own.path, "language": own.language, "lines": own.lines, "about": own.about, "test": own.test, "proved": own.proved,
             "defines": own.defs.iter().map(|(name, line)| json!({"name": name, "line": line, "used_by": self.users(file, name)})).collect::<Vec<_>>(),
             "uses": side(&self.uses[file], false, false), "used_by": side(&self.used[file], true, false),
             "notes": side(&self.used[file], true, true),
