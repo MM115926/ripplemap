@@ -84,6 +84,8 @@ As an example, in a C# game with 136 source files it took 6 seconds, removed 43 
 
 Without `-C` it maps the folder it is started in. The agent can also ask about any other folder of the disk by its path.
 
+If your agent reads skills (a folder with a `SKILL.md`), copy [`skills/ripplemap`](skills/ripplemap) to its skills folder instead: it teaches it when to ask and which command to use, without a server.
+
 ### In your own program
 
 ```toml
